@@ -38,7 +38,7 @@ public final class MainActivity extends Activity {
     private void layout(String title){ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setBackgroundColor(BG);body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(dp(18),dp(18),dp(18),dp(24));scroll.addView(body);setContentView(scroll);if(Build.VERSION.SDK_INT>=35){scroll.setOnApplyWindowInsetsListener((v,insets)->{android.graphics.Insets s=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());v.setPadding(s.left,s.top,s.right,s.bottom);return insets;});scroll.requestApplyInsets();}TextView t=label(title);t.setTextSize(27);t.setTypeface(null,Typeface.BOLD);}
     private TextView label(String t){TextView v=new TextView(this);v.setText(t);v.setTextSize(16);v.setTextColor(INK);v.setPadding(0,dp(8),0,dp(8));body.addView(v);return v;}
     private Button button(String t,Runnable r){Button b=new Button(this);b.setAllCaps(false);b.setText(t);b.setTextColor(ACCENT);b.setTextSize(16);b.setMinHeight(dp(52));body.addView(b,new LinearLayout.LayoutParams(-1,-2));b.setOnClickListener(v->{if(!busy)r.run();});return b;}
-    private void home(){screen="home";layout("FoamCheck");label("Контроль качества пены · локальный журнал");button("Новая проверка",()->start(false));button("Найти по оттиску",()->start(true));button("История · "+records().size(),this::history);label("Сканируйте оттиск целиком, с небольшим запасом по краям. Ориентация телефона любая. Найденные совпадения требуют ручного подтверждения.");label("Данные остаются в приложении. Удаление приложения удалит журнал; не используйте прототип как единственное производственное доказательство.");}
+    private void home(){screen="home";layout("FoamCheck");label("Контроль качества пены · локальный журнал");button("Новая проверка",()->start(false));button("Найти по оттиску",()->start(true));button("История · "+records().size(),this::history);label("Снимай оттиск целиком, с небольшим запасом по краям. Ориентация телефона любая. Поиск запускается автоматически; найденные совпадения требуют подтверждения.");label("Данные остаются в приложении. Удаление приложения удалит журнал; не используйте прототип как единственное производственное доказательство.");}
     private void start(boolean find){searching=find;quality="Годная";draft=new File(root,"draft-"+UUID.randomUUID());if(!draft.mkdirs()){message("Не удалось создать папку");return;}capture(PHOTO);}
     private Uri uri(File f){return FileProvider.getUriForFile(this,getPackageName()+".files",f);}
     private void capture(int kind){if(draft==null)return;if(kind==PHOTO){for(String name:new String[]{"crop.png","features.bin","video.mp4","quality-note.txt"}){File old=new File(draft,name);if(old.exists()&&!old.delete()){message("Не удалось удалить прежний черновик");return;}}}File out=new File(draft,kind==PHOTO?"photo.jpg":"pending-video.mp4");if(out.exists()&&!out.delete()){message("Не удалось заменить файл");return;}
@@ -52,10 +52,63 @@ public final class MainActivity extends Activity {
         }catch(Exception e){message(e.getMessage());if(request==VIDEO){out.delete();review();}else abandon();}}
     private Bitmap decode(File f)throws IOException{return decode(f,3000);}
     private Bitmap decode(File f,int maxSide)throws IOException{return ImageDecoder.decodeBitmap(ImageDecoder.createSource(f),(d,info,source)->{d.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);int w=info.getSize().getWidth(),h=info.getSize().getHeight();double s=Math.min(1,(double)maxSide/Math.max(w,h));d.setTargetSize(Math.max(1,(int)(w*s)),Math.max(1,(int)(h*s)));});}
-    private void openCrop(){screen="crop";File photo=new File(draft,"photo.jpg");layout("Сканирование");label("Выделение оттиска…");busy=true;
-        worker.execute(()->{try{Bitmap image=decode(photo);Point[] p=null;try{p=Region.propose(image);}catch(RuntimeException ignored){}Point[] proposal=p;onUi(()->showCrop(image,proposal));}catch(Exception e){onUi(()->{message("Ошибка чтения снимка: "+e.getMessage());abandon();});}});}
+    private void openCrop(){openCrop(false);}
+    private void openCrop(boolean manual){
+        screen="crop";File folder=draft,photo=new File(folder,"photo.jpg");boolean automatic=searching&&!manual;
+        layout(automatic?"Автоматический поиск":"Сканирование");TextView status=label("Выделение оттиска…");busy=true;
+        worker.execute(()->{
+            Bitmap image=null;
+            try{
+                image=decode(photo);
+                if(automatic){
+                    if(autoSearch(image,folder,status)){image.recycle();return;}
+                }
+                Point[] p=null;try{p=Region.propose(image);}catch(RuntimeException ignored){}
+                Bitmap shown=image;Point[] proposal=p;
+                onUi(()->showCrop(shown,proposal,automatic?"Не удалось автоматически выделить пригодный оттиск. Пересними крупнее или уточни область вручную.":null));
+            }catch(InterruptedException e){Thread.currentThread().interrupt();if(image!=null)image.recycle();}
+            catch(Exception e){if(image!=null)image.recycle();onUi(()->{message("Ошибка сканирования: "+e.getMessage());abandon();});}
+        });
+    }
+    private void persistSearchCrop(Bitmap crop,Scanner.Sample sample,File folder)throws IOException{
+        File note=new File(folder,"quality-note.txt");String warning=sample.qualityWarning();
+        File tmp=new File(folder,"auto-crop.tmp");
+        try(FileOutputStream out=new FileOutputStream(tmp)){
+            if(!crop.compress(Bitmap.CompressFormat.PNG,100,out))throw new IOException("Не удалось сохранить снимок");out.getFD().sync();
+        }
+        java.nio.file.Files.move(tmp.toPath(),new File(folder,"crop.png").toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        if(warning!=null)java.nio.file.Files.write(note.toPath(),warning.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        else if(note.exists()&&!note.delete())throw new IOException("Не удалось обновить оценку качества");
+    }
+    private boolean autoSearch(Bitmap image,File folder,TextView status)throws Exception{
+        List<Point[]> proposals=Region.proposals(image,5);
+        ArrayList<File> all=records();SearchOutcome chosen=null;
+        int candidate=0;
+        for(Point[] corners:proposals){
+            if(Thread.currentThread().isInterrupted())throw new InterruptedException();
+            final int step=++candidate;final String prefix="Вариант "+step+" / "+proposals.size()+" · ";
+            runOnUiThread(()->status.setText(prefix+"проверка оттиска…"));
+            Bitmap crop;
+            try{crop=Region.rectify(image,corners);}catch(IllegalArgumentException e){continue;}
+            try{
+                try(Scanner.Sample sample=Scanner.prepare(crop)){
+                    if(sample.error!=null)continue;
+                    SearchOutcome current=compareJournal(sample,all,status,prefix);
+                    if(chosen==null||!current.hits.isEmpty()){
+                        persistSearchCrop(crop,sample,folder);chosen=current;
+                    }
+                    // A candidate is only a possible match, never a proof of identity.
+                    if(!current.hits.isEmpty()||all.isEmpty())break;
+                }
+            }finally{crop.recycle();}
+        }
+        if(chosen==null)return false;
+        SearchOutcome result=chosen;
+        onUi(()->results(result.hits,all.size(),result.failed));return true;
+    }
     private void onUi(Runnable r){runOnUiThread(()->{if(!isFinishing()&&!isDestroyed()){busy=false;r.run();}});}
-    private void showCrop(Bitmap image,Point[] p){screen="crop";layout("Подтверди оттиск");label("Рамка должна охватывать весь оттиск. Перетаскивай углы или нажми «Выбрать вручную» и отметь четыре угла в любом порядке.");CropView view=new CropView(image,p);body.addView(view,new LinearLayout.LayoutParams(-1,dp(400)));button("Использовать оттиск",()->{Point[] corners=view.points();if(corners==null){message("Отметь четыре угла");return;}processCrop(image,corners);});button("Выбрать вручную",view::reset);button("Переснять",()->capture(PHOTO));button("Отмена",this::abandon);}
+    private void showCrop(Bitmap image,Point[] p){showCrop(image,p,null);}
+    private void showCrop(Bitmap image,Point[] p,String reason){screen="crop";layout(searching?"Уточнение оттиска":"Подтверди оттиск");if(reason!=null){label(reason);button("Повторить автоматическое сканирование",()->capture(PHOTO));}label("Рамка должна охватывать весь оттиск. При необходимости перетаскивай углы или выбери область вручную.");CropView view=new CropView(image,p);body.addView(view,new LinearLayout.LayoutParams(-1,dp(400)));button("Использовать оттиск",()->{Point[] corners=view.points();if(corners==null){message("Отметь четыре угла");return;}processCrop(image,corners);});button("Выбрать вручную",view::reset);button("Переснять",()->capture(PHOTO));button("Отмена",this::abandon);}
     private void processCrop(Bitmap image,Point[] p){busy=true;layout("Проверка снимка");label("Резкость, контраст и особенности оттиска…");File f=new File(draft,"crop.png");worker.execute(()->{try{Bitmap c=Region.rectify(image,p);try{try(Scanner.Sample sample=Scanner.prepare(c)){if(sample.error!=null)throw new IOException(sample.error);if(!searching)Scanner.store(sample,new File(f.getParentFile(),"features.bin"));File note=new File(f.getParentFile(),"quality-note.txt");String warning=sample.qualityWarning();if(warning!=null){java.nio.file.Files.write(note.toPath(),warning.getBytes(java.nio.charset.StandardCharsets.UTF_8));}else if(note.exists()&&!note.delete())throw new IOException("Не удалось обновить оценку качества");}try(FileOutputStream out=new FileOutputStream(f)){if(!c.compress(Bitmap.CompressFormat.PNG,100,out))throw new IOException("Не удалось сохранить снимок");out.getFD().sync();}}finally{c.recycle();}image.recycle();onUi(()->{if(searching)search();else review();});}catch(Exception e){onUi(()->{message(e.getMessage());showCrop(image,p);});}});}
     private void showQualityNote(File folder){try{File note=new File(folder,"quality-note.txt");if(note.isFile()&&note.length()<4096)label(new String(java.nio.file.Files.readAllBytes(note.toPath()),java.nio.charset.StandardCharsets.UTF_8));}catch(IOException ignored){}}
     private void review(){screen="review";layout("Проверка детали");File crop=new File(draft,"crop.png");preview(crop);showQualityNote(draft);label("Оттиск сохранён в черновике. Запиши видео проверки, начиная с самой маркировки и не прерывая запись до показа всей детали.");RadioGroup group=new RadioGroup(this);for(String s:new String[]{"Годная","Брак"}){RadioButton r=new RadioButton(this);r.setId(View.generateViewId());r.setText(s);group.addView(r);r.setChecked(s.equals(quality));r.setOnClickListener(v->quality=s);}body.addView(group);File video=new File(draft,"video.mp4");if(video.length()>0){button("Посмотреть видео",()->play(video,this::review));button("Сохранить проверку",this::save);}button(video.length()>0?"Перезаписать видео":"Записать видео",()->capture(VIDEO));button("Отмена",this::abandon);}
@@ -68,8 +121,40 @@ public final class MainActivity extends Activity {
     private void play(File f,Runnable back){layout("Видео проверки");VideoView v=new VideoView(this);body.addView(v,new LinearLayout.LayoutParams(-1,dp(320)));MediaController c=new MediaController(this);c.setAnchorView(v);v.setMediaController(c);v.setVideoURI(uri(f));v.setOnErrorListener((mp,what,extra)->{message("Не удалось воспроизвести видео");return true;});v.setOnPreparedListener(mp->v.start());button("Назад",()->{v.stopPlayback();back.run();});}
     private static final class Hit{final File f;final Scanner.Match m;Hit(File f,Scanner.Match m){this.f=f;this.m=m;}}
     private Scanner.Sample reference(File f)throws IOException{File cache=new File(f,"features.bin");if(cache.isFile())try{return Scanner.load(cache);}catch(Exception ignored){}Bitmap b=decode(new File(f,"crop.png"));try{return Scanner.prepare(b);}finally{b.recycle();}}
-    private void search(){screen="search";layout("Поиск оттиска");TextView status=label("Сравнение с локальным журналом…");busy=true;File query=new File(draft,"crop.png");ArrayList<File> all=records();worker.execute(()->{ArrayList<Hit> hits=new ArrayList<>();int failed=0;try{Bitmap q=decode(query);try(Scanner.Sample a=Scanner.prepare(q)){if(a.error!=null)throw new IOException(a.error);int done=0;for(File f:all){if(Thread.currentThread().isInterrupted())return;try(Scanner.Sample s=reference(f)){if(s.error!=null)failed++;else{Scanner.Match m=Scanner.compare(a,s);if(m.plausible())hits.add(new Hit(f,m));}}catch(Exception e){failed++;}int n=++done;runOnUiThread(()->status.setText("Сравнение: "+n+" / "+all.size()));}}finally{q.recycle();}hits.sort((x,y)->Double.compare(y.m.score,x.m.score));int errors=failed;onUi(()->results(hits,all.size(),errors));}catch(Exception e){onUi(()->{message(e.getMessage());abandon();});}});}
-    private void results(ArrayList<Hit> hits,int total,int failed){screen="results";layout("Результаты поиска");label("Текущий оттиск");preview(new File(draft,"crop.png"));showQualityNote(draft);if(hits.isEmpty())label("Убедительных совпадений не найдено. Это не доказывает, что деталь ранее не проверялась.");else{boolean ambiguous=hits.size()>1&&hits.get(0).m.score-hits.get(1).m.score<.08;label(ambiguous?"Несколько похожих оттисков. Сравни снимки и видео вручную.":"Найдены возможные совпадения. Это не подтверждённая идентичность детали.");for(Hit hit:hits){label(description(hit.f));preview(new File(hit.f,"crop.png"));label(String.format(Locale.US,"Индекс сходства %.2f · детали %.2f · %d точек",hit.m.score,hit.m.detail,hit.m.inliers));button("Открыть видео и запись",()->detail(hit.f,()->results(hits,total,failed)));}}label("Сравнено: "+(total-failed)+" из "+total+". Ошибок чтения: "+failed);button("Новый поиск",()->{cleanup();start(true);});button("На главную",this::abandon);}
+    private static final class SearchOutcome{
+        final ArrayList<Hit> hits;final int failed;
+        SearchOutcome(ArrayList<Hit> h,int f){hits=h;failed=f;}
+    }
+    private SearchOutcome compareJournal(Scanner.Sample a,ArrayList<File> all,TextView status,String prefix)throws InterruptedException{
+        ArrayList<Hit> hits=new ArrayList<>();int failed=0,done=0;
+        for(File f:all){
+            if(Thread.currentThread().isInterrupted())throw new InterruptedException();
+            try(Scanner.Sample s=reference(f)){
+                if(s.error!=null)failed++;
+                else{Scanner.Match m=Scanner.compare(a,s);if(m.plausible())hits.add(new Hit(f,m));}
+            }catch(Exception e){failed++;}
+            int n=++done;
+            if(n==all.size()||n%10==0||n==1)runOnUiThread(()->status.setText(prefix+"сравнение: "+n+" / "+all.size()));
+        }
+        hits.sort((x,y)->Double.compare(y.m.score,x.m.score));return new SearchOutcome(hits,failed);
+    }
+    private void search(){
+        screen="search";layout("Поиск оттиска");TextView status=label("Сравнение с локальным журналом…");busy=true;
+        File query=new File(draft,"crop.png");ArrayList<File> all=records();
+        worker.execute(()->{
+            try{
+                Bitmap q=decode(query);
+                SearchOutcome outcome;
+                try(Scanner.Sample a=Scanner.prepare(q)){
+                    if(a.error!=null)throw new IOException(a.error);
+                    outcome=compareJournal(a,all,status,"");
+                }finally{q.recycle();}
+                onUi(()->results(outcome.hits,all.size(),outcome.failed));
+            }catch(InterruptedException e){Thread.currentThread().interrupt();}
+            catch(Exception e){onUi(()->{message(e.getMessage());abandon();});}
+        });
+    }
+    private void results(ArrayList<Hit> hits,int total,int failed){screen="results";layout("Результаты поиска");label("Текущий оттиск");preview(new File(draft,"crop.png"));showQualityNote(draft);if(hits.isEmpty())label("Убедительных совпадений не найдено. Это не доказывает, что деталь ранее не проверялась.");else{boolean ambiguous=hits.size()>1&&hits.get(0).m.score-hits.get(1).m.score<.08;label(ambiguous?"Несколько похожих оттисков. Сравни снимки и видео вручную.":"Найдены возможные совпадения. Это не подтверждённая идентичность детали.");for(Hit hit:hits){label(description(hit.f));preview(new File(hit.f,"crop.png"));label(String.format(Locale.US,"Индекс сходства %.2f · детали %.2f · %d точек",hit.m.score,hit.m.detail,hit.m.inliers));button("Открыть видео и запись",()->detail(hit.f,()->results(hits,total,failed)));}}label("Сравнено: "+(total-failed)+" из "+total+". Ошибок чтения: "+failed);button("Новый поиск",()->{cleanup();start(true);});button("Уточнить область (необязательно)",()->openCrop(true));button("На главную",this::abandon);}
     private void cleanup(){if(draft!=null&&draft.getName().startsWith("draft-")){File[] fs=draft.listFiles();if(fs!=null)for(File f:fs)f.delete();draft.delete();}draft=null;}
     private void abandon(){cleanup();home();}
     private void message(String s){Toast.makeText(this,s==null?"Неизвестная ошибка":s,Toast.LENGTH_LONG).show();}
