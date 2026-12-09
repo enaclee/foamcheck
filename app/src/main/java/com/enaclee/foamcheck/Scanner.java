@@ -16,6 +16,7 @@ public final class Scanner {
         final Mat gray, normalized, descriptors; final MatOfKeyPoint keypoints;
         public final double contrast, sharpness; public final String error;
         Sample(Mat g,Mat n,Mat d,MatOfKeyPoint k,double c,double s,String e){gray=g;normalized=n;descriptors=d;keypoints=k;contrast=c;sharpness=s;error=e;}
+        public String qualityWarning(){return error==null&&sharpness<35?"Оттиск принят после нормализации контраста. Мелкие детали могут быть менее различимы; при поиске сравнивайте кандидатов вручную.":null;}
         public void close(){gray.release();normalized.release();descriptors.release();keypoints.release();}
     }
     public static Sample prepare(Bitmap bitmap) {
@@ -33,11 +34,14 @@ public final class Scanner {
                 Imgproc.Laplacian(gray,lap,CvType.CV_64F);Core.meanStdDev(lap,mean,sd);sharpness=Math.pow(sd.toArray()[0],2);
                 if(contrast<18) error="Оттиск слишком бледный или освещение недостаточное.";
                 else if(p95<55||p5>235||hist[255]>pixels.length*.25)error="Слишком темно или есть пересвет.";
-                else if(sharpness<35)error="Снимок нерезкий. Зафиксируйте телефон и повторите.";
                 if(error==null){
                     CLAHEApply(gray,norm);
                     SIFT sift=SIFT.create(1200,3,.018,10,1.6); try{sift.detectAndCompute(norm,empty,kp,desc);}finally{sift.clear();}
+                    Imgproc.Laplacian(norm,lap,CvType.CV_64F);Core.meanStdDev(lap,mean,sd);double normalizedSharpness=Math.pow(sd.toArray()[0],2);
                     if(kp.rows()<45||desc.empty()||kp.rows()>2500) error="Недостаточно различимых деталей. Повторите снимок.";
+                    else if(normalizedSharpness<3||(normalizedSharpness<12&&kp.rows()<120))error="После усиления контраста недостаточно чётких деталей. Повторите снимок.";
+                    else {double minX=gray.cols(),minY=gray.rows(),maxX=0,maxY=0;for(KeyPoint point:kp.toArray()){minX=Math.min(minX,point.pt.x);minY=Math.min(minY,point.pt.y);maxX=Math.max(maxX,point.pt.x);maxY=Math.max(maxY,point.pt.y);}
+                        if(maxX-minX<gray.cols()*.45||maxY-minY<gray.rows()*.35)error="Особенности сосредоточены в малой области. Снимите весь оттиск."; }
                 }
             }
             return new Sample(gray,norm,desc,kp,contrast,sharpness,error);

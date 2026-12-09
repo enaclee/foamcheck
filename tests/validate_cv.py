@@ -36,7 +36,9 @@ def rectify(im,p):
 def prepare(im):
     g=cv.cvtColor(im,cv.COLOR_BGR2GRAY);g=cv.resize(g,(900,round(900*g.shape[0]/g.shape[1])),interpolation=cv.INTER_AREA if g.shape[1]>900 else cv.INTER_LINEAR)
     p5,p95=np.percentile(g,[5,95]);sharp=cv.Laplacian(g,cv.CV_64F).var();n=cv.createCLAHE(2,(8,4)).apply(g);k,d=cv.SIFT_create(1200,3,.018,10,1.6).detectAndCompute(n,None)
-    ok=p95-p5>=18 and p95>=55 and p5<=235 and (g==255).mean()<=.25 and sharp>=35 and len(k)>=45 and d is not None
+    normalized_sharp=cv.Laplacian(n,cv.CV_64F).var()
+    span=np.ptp(np.array([point.pt for point in k]),axis=0) if k else (0,0)
+    ok=p95-p5>=18 and p95>=55 and p5<=235 and (g==255).mean()<=.25 and 45<=len(k)<=2500 and d is not None and normalized_sharp>=3 and not (normalized_sharp<12 and len(k)<120) and span[0]>=g.shape[1]*.45 and span[1]>=g.shape[0]*.35
     return g,k,d,ok,(p95-p5,sharp,len(k))
 
 def compare(a,b):
@@ -78,6 +80,11 @@ def main():
         r=rotate(im,deg);p=propose(r);assert p is not None;crop=rectify(r,p);b=prepare(crop);score,detail,n,coverage=compare(a,b);print(f'{deg:4d} deg: score={score:.3f}, detail={detail:.3f}, inliers={n}, coverage={coverage:.2f}');assert n>=18 and score>=.42 and detail>=.30 and coverage>=.55
     # Mild exposure changes, same stamp.
     b=prepare(np.clip(ref.astype(np.float32)*.85+12,0,255).astype(np.uint8));print('exposure:',compare(a,b));assert compare(a,b)[0]>=.42
+    # Regression: faded, softly rendered stamp must not be rejected solely by raw Laplacian.
+    if len(sys.argv)==1:
+        soft=cv.GaussianBlur(ref,(0,0),2.5)
+        soft=np.clip(soft.astype(np.float32)*.75+40,0,255).astype(np.uint8)
+        b=prepare(soft);print("faded stamp:",b[3:]);assert b[3] and b[4][1]<35
     # Quality controls should reject strongly defocused / blank crops.
     for name,x in [('blur',cv.GaussianBlur(ref,(0,0),12)),('blank',np.full_like(ref,185))]:
         b=prepare(x);print(name,b[3:]);assert not b[3]
