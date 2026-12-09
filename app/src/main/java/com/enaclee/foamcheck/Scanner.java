@@ -93,8 +93,7 @@ public final class Scanner {
             Imgproc.warpPerspective(b.gray,warp,h,a.gray.size(),Imgproc.INTER_LINEAR);ones.create(b.gray.size(),CvType.CV_8UC1);ones.setTo(new Scalar(255));Imgproc.warpPerspective(ones,valid,h,a.gray.size(),Imgproc.INTER_NEAREST);kernel=Imgproc.getStructuringElement(Imgproc.MORPH_RECT,new Size(13,13));Imgproc.erode(valid,valid,kernel);
             double coverage=Core.countNonZero(valid)/(double)a.gray.total();if(coverage<.55)return none();
             a.gray.convertTo(fa,CvType.CV_32F);warp.convertTo(fb,CvType.CV_32F);Imgproc.GaussianBlur(fa,ga,new Size(0,0),3);Imgproc.GaussianBlur(fb,gb,new Size(0,0),3);Core.subtract(fa,ga,fa);Core.subtract(fb,gb,fb);
-            float[] u=new float[(int)fa.total()],v=new float[u.length];byte[] m=new byte[u.length];fa.get(0,0,u);fb.get(0,0,v);valid.get(0,0,m);
-            double aa=0,bb=0,cross=0;for(int i=0;i<u.length;i++)if(m[i]!=0){aa+=u[i]*u[i];bb+=v[i]*v[i];cross+=u[i]*v[i];}
+            double na=Core.norm(fa,Core.NORM_L2,valid),nb=Core.norm(fb,Core.NORM_L2,valid);double aa=na*na,bb=nb*nb;Core.multiply(fa,fb,ga);double cross=Core.mean(ga,valid).val[0]*Core.countNonZero(valid);
             double detail=aa>0&&bb>0?Math.max(0,Math.min(1,cross/Math.sqrt(aa*bb))):0;
             double score=.78*detail+.12*Math.min(1,count/100.0)+.10*coverage;
             return new Match(count,score,detail,coverage);

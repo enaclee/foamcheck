@@ -6,29 +6,38 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools'
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '8.9'
       - name: Ensure Android SDK packages
         run: |
           sdkmanager --version
           sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
-      - run: pip install opencv-python-headless==4.12.0.88 numpy==2.2.6
+      - run: pip install opencv-python-headless==4.13.0.92 numpy==2.2.6
       - run: python tests/validate_cv.py
       - run: gradle --no-daemon :app:assembleDebug :app:lintDebug
-      - uses: actions/upload-artifact@v4
+      - name: Verify APK signature and native compatibility
+        run: |
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$APK"
+          python tests/check_apk.py "$APK" | tee native-compatibility.txt
+          if "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 "$APK"; then echo 'APK 16 KiB ZIP alignment: PASS' | tee -a native-compatibility.txt; else echo '::warning::APK ZIP alignment check failed'; echo 'APK 16 KiB ZIP alignment: FAIL' >> native-compatibility.txt; fi
+          cat native-compatibility.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
         with:
           name: FoamCheck-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            native-compatibility.txt
           if-no-files-found: error

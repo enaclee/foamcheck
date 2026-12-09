@@ -19,9 +19,8 @@ public final class Region {
     }
     public static Point[] propose(Bitmap bitmap){
         Mat rgba=new Mat(),gray=new Mat(),small=new Mat(),bg=new Mat(),diff=new Mat(),mask=new Mat(),hier=new Mat(),k=null,k2=null;
-        List<MatOfPoint> contours=new ArrayList<>();
-        try{Utils.bitmapToMat(bitmap,rgba);Imgproc.cvtColor(rgba,gray,Imgproc.COLOR_RGBA2GRAY);double s=Math.min(1,900.0/Math.max(gray.cols(),gray.rows()));
-            Imgproc.resize(gray,small,new Size(),s,s,Imgproc.INTER_AREA);Imgproc.GaussianBlur(small,bg,new Size(0,0),12);Core.subtract(bg,small,diff);Imgproc.threshold(diff,mask,9,255,Imgproc.THRESH_BINARY);
+        List<MatOfPoint> contours=new ArrayList<>();Bitmap reduced=bitmap;
+        try{double s=Math.min(1,900.0/Math.max(bitmap.getWidth(),bitmap.getHeight()));if(s<1)reduced=Bitmap.createScaledBitmap(bitmap,Math.max(1,(int)Math.round(bitmap.getWidth()*s)),Math.max(1,(int)Math.round(bitmap.getHeight()*s)),true);Utils.bitmapToMat(reduced,rgba);Imgproc.cvtColor(rgba,small,Imgproc.COLOR_RGBA2GRAY);Imgproc.GaussianBlur(small,bg,new Size(0,0),12);Core.subtract(bg,small,diff);Imgproc.threshold(diff,mask,9,255,Imgproc.THRESH_BINARY);
             k=Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE,new Size(19,19));k2=Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE,new Size(5,5));Imgproc.morphologyEx(mask,mask,Imgproc.MORPH_CLOSE,k);Imgproc.morphologyEx(mask,mask,Imgproc.MORPH_OPEN,k2);Imgproc.findContours(mask,contours,hier,Imgproc.RETR_EXTERNAL,Imgproc.CHAIN_APPROX_SIMPLE);
             RotatedRect best=null;double score=0;
             for(MatOfPoint c:contours){MatOfPoint2f f=new MatOfPoint2f(c.toArray());RotatedRect r;try{r=Imgproc.minAreaRect(f);}finally{f.release();}
@@ -31,9 +30,9 @@ public final class Region {
                 if(v>score){best=r;score=v;}
             }
             if(best==null)return null;best.size=new Size(best.size.width*1.07,best.size.height*1.12);Point[] p=new Point[4];best.points(p);
-            for(Point a:p){a.x=Math.max(0,Math.min(bitmap.getWidth()-1,a.x/s));a.y=Math.max(0,Math.min(bitmap.getHeight()-1,a.y/s));}
+            for(Point a:p){a.x=Math.max(0,Math.min(bitmap.getWidth()-1,a.x*bitmap.getWidth()/reduced.getWidth()));a.y=Math.max(0,Math.min(bitmap.getHeight()-1,a.y*bitmap.getHeight()/reduced.getHeight()));}
             return order(p);
-        }finally{for(Mat m:new Mat[]{rgba,gray,small,bg,diff,mask,hier})m.release();if(k!=null)k.release();if(k2!=null)k2.release();for(Mat c:contours)c.release();}
+        }finally{if(reduced!=bitmap)reduced.recycle();for(Mat m:new Mat[]{rgba,gray,small,bg,diff,mask,hier})m.release();if(k!=null)k.release();if(k2!=null)k2.release();for(Mat c:contours)c.release();}
     }
     public static Bitmap rectify(Bitmap bitmap,Point[] corners){
         Point[] p=order(corners);int w=(int)Math.round((distance(p[0],p[1])+distance(p[2],p[3]))/2),h=(int)Math.round((distance(p[1],p[2])+distance(p[3],p[0]))/2);
